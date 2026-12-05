@@ -15,7 +15,9 @@ st.set_page_config(
 )
 
 DB = "emi_tracker.db"
-LOGIN_CODE = "1234"
+
+OWNER_CODE = "1234"
+USER_CODE = "5678"
 
 DEFAULT_LOANS = [
     ("MoneyView", 4500, 30),
@@ -32,7 +34,7 @@ def connect():
     return sqlite3.connect(DB)
 
 # ==========================================
-# CREATE DATABASE
+# DATABASE SETUP
 # ==========================================
 
 def setup_database():
@@ -69,8 +71,6 @@ def setup_database():
             )
         """)
 
-        # Add default loans only on first installation
-
         count = conn.execute(
             "SELECT COUNT(*) FROM loans"
         ).fetchone()[0]
@@ -95,8 +95,8 @@ def setup_database():
                         VALUES (?, ?, ?)
                     """, (loan_id, str(number), emi))
 
-        # Convert old calendar month labels into
-        # installment numbers while preserving payment IDs.
+        # Convert old calendar month labels
+        # into installment numbers.
 
         all_installments = conn.execute("""
             SELECT id, loan_id, month
@@ -115,9 +115,8 @@ def setup_database():
 
             if any(not month.isdigit() for _, month in items):
 
-                # Temporary values avoid unique-key conflicts.
-
                 for inst_id, old_month in items:
+
                     conn.execute("""
                         UPDATE installments
                         SET month = ?
@@ -127,13 +126,14 @@ def setup_database():
                 for number, (inst_id, old_month) in enumerate(
                     sorted(items, key=lambda x: x[1]), start=1
                 ):
+
                     conn.execute("""
                         UPDATE installments
                         SET month = ?
                         WHERE id = ?
                     """, (str(number), inst_id))
 
-        # Ensure every loan has its scheduled installments.
+        # Ensure all scheduled installments exist.
 
         loans = conn.execute("""
             SELECT id, emi, tenure
@@ -154,15 +154,18 @@ def setup_database():
 setup_database()
 
 # ==========================================
-# LOGIN
+# LOGIN SYSTEM
 # ==========================================
 
 if "logged_in" not in st.session_state:
     st.session_state.logged_in = False
 
+if "role" not in st.session_state:
+    st.session_state.role = ""
+
 if not st.session_state.logged_in:
 
-    st.title("💰 EMI")
+    st.title("💰 EMI TRACKER")
     st.subheader("Login to continue")
 
     code = st.text_input(
@@ -172,15 +175,26 @@ if not st.session_state.logged_in:
 
     if st.button("Login", type="primary"):
 
-        if code == LOGIN_CODE:
+        if code == OWNER_CODE:
 
             st.session_state.logged_in = True
+            st.session_state.role = "owner"
+            st.rerun()
+
+        elif code == USER_CODE:
+
+            st.session_state.logged_in = True
+            st.session_state.role = "user"
             st.rerun()
 
         else:
-            st.error("Incorrect login code")
+            st.error("Incorrect Login Code")
+
+    st.caption("Owner: Full Access | User: View Only")
 
     st.stop()
+
+owner_only = st.session_state.role == "owner"
 
 # ==========================================
 # HEADER
@@ -189,9 +203,15 @@ if not st.session_state.logged_in:
 st.title("💰 EMI TRACKER")
 st.caption("Personal Loan Payment Management")
 
+st.sidebar.write(
+    f"Logged in as: **{st.session_state.role.title()}**"
+)
+
 if st.sidebar.button("Logout"):
 
     st.session_state.logged_in = False
+    st.session_state.role = ""
+
     st.rerun()
 
 # ==========================================
@@ -201,19 +221,20 @@ if st.sidebar.button("Logout"):
 with connect() as conn:
 
     loans = pd.read_sql_query("""
-        SELECT * FROM loans
+        SELECT *
+        FROM loans
         ORDER BY id
     """, conn)
 
 if loans.empty:
+
     st.error("No loans available.")
     st.stop()
 
 st.subheader("Select Loan")
 
 loan_options = {
-    f"{int(row.id)}. {row['name']}":
-    int(row.id)
+    f"{int(row.id)}. {row['name']}": int(row.id)
     for _, row in loans.iterrows()
 }
 
@@ -227,7 +248,7 @@ loan_id = loan_options[selected]
 loan = loans[loans.id == loan_id].iloc[0]
 
 # ==========================================
-# LOAD INSTALLMENTS
+# GET INSTALLMENTS
 # ==========================================
 
 def get_installments():
@@ -251,6 +272,7 @@ def get_installments():
             GROUP BY i.id
 
             ORDER BY CAST(i.month AS INTEGER)
+
         """, conn, params=(loan_id,))
 
     data["month"] = data["month"].astype(int)
@@ -317,6 +339,7 @@ c4.metric(
 )
 
 if total_due > 0:
+
     st.progress(
         min(total_paid / total_due, 1.0)
     )
@@ -328,77 +351,82 @@ c2.metric("Partial", partial_count)
 c3.metric("Pending", pending_count)
 
 # ==========================================
-# ADD PAYMENT
+# ADD PAYMENT - OWNER ONLY
 # ==========================================
 
-st.divider()
-st.subheader("➕ Add Payment")
+if owner_only:
 
-pending_rows = rows[rows.balance > 0]
+    st.divider()
+    st.subheader("➕ Add Payment")
 
-if not pending_rows.empty:
+    pending_rows = rows[rows.balance > 0]
 
-    month_options = {
-        f"Month {int(r.month)} | Balance ₹{int(r.balance):,}":
-        int(r.id)
-        for _, r in pending_rows.iterrows()
-    }
+    if not pending_rows.empty:
 
-    with st.form("add_payment_form"):
+        month_options = {
+            f"Month {int(r.month)} | Balance ₹{int(r.balance):,}":
+            int(r.id)
+            for _, r in pending_rows.iterrows()
+        }
 
-        selected_month = st.selectbox(
-            "Select EMI installment",
-            list(month_options.keys())
-        )
+        with st.form("add_payment_form"):
 
-        installment_id = month_options[selected_month]
+            selected_month = st.selectbox(
+                "Select EMI installment",
+                list(month_options.keys())
+            )
 
-        balance = int(
-            pending_rows[
-                pending_rows.id == installment_id
-            ].iloc[0].balance
-        )
+            installment_id = month_options[selected_month]
 
-        st.info(f"Pending amount: ₹{balance:,}")
+            balance = int(
+                pending_rows[
+                    pending_rows.id == installment_id
+                ].iloc[0].balance
+            )
 
-        amount = st.number_input(
-            "Payment Amount (₹)",
-            min_value=1,
-            max_value=balance,
-            value=balance,
-            step=100
-        )
+            st.info(
+                f"Pending amount: ₹{balance:,}"
+            )
 
-        note = st.text_input(
-            "Payment Note (Optional)"
-        )
+            amount = st.number_input(
+                "Payment Amount (₹)",
+                min_value=1,
+                max_value=balance,
+                value=balance,
+                step=100
+            )
 
-        submit = st.form_submit_button(
-            "Save Payment",
-            type="primary"
-        )
+            note = st.text_input(
+                "Payment Note (Optional)"
+            )
 
-        if submit:
+            submit = st.form_submit_button(
+                "Save Payment",
+                type="primary"
+            )
 
-            with connect() as conn:
+            if submit:
 
-                conn.execute("""
-                    INSERT INTO payments
-                    (installment_id, amount, paid_date, note)
-                    VALUES (?, ?, ?, ?)
-                """, (
-                    installment_id,
-                    int(amount),
-                    date.today().isoformat(),
-                    note
-                ))
+                with connect() as conn:
 
-            st.success("Payment saved successfully!")
-            st.rerun()
+                    conn.execute("""
+                        INSERT INTO payments
+                        (installment_id, amount, paid_date, note)
+                        VALUES (?, ?, ?, ?)
+                    """, (
+                        installment_id,
+                        int(amount),
+                        date.today().isoformat(),
+                        note
+                    ))
 
-else:
+                st.success("Payment saved successfully!")
 
-    st.success("All installments are cleared!")
+                st.rerun()
+
+    else:
+
+        st.success("All installments are cleared!")
 
 # ==========================================
 # MONTHLY EMI STATUS
@@ -454,6 +482,7 @@ with connect() as conn:
         WHERE i.loan_id = ?
 
         ORDER BY p.id DESC
+
     """, conn, params=(loan_id,))
 
 if payments.empty:
@@ -482,6 +511,15 @@ else:
         hide_index=True
     )
 
+# ==========================================
+# EDIT / DELETE PAYMENT - OWNER ONLY
+# ==========================================
+
+if owner_only and not payments.empty:
+
+    st.divider()
+    st.subheader("✏️ Manage Payments")
+
     payment_options = {
         f"Payment #{int(r.id)} | Month {int(r.month)} | ₹{int(r.amount)}":
         int(r.id)
@@ -499,9 +537,7 @@ else:
         payments.id == payment_id
     ].iloc[0]
 
-    # ======================================
     # EDIT PAYMENT
-    # ======================================
 
     with st.expander("✏️ Edit Payment"):
 
@@ -539,11 +575,10 @@ else:
                     ))
 
                 st.success("Payment updated!")
+
                 st.rerun()
 
-    # ======================================
     # DELETE PAYMENT
-    # ======================================
 
     with st.expander("🗑️ Delete Payment"):
 
@@ -565,131 +600,132 @@ else:
                 """, (payment_id,))
 
             st.success("Payment deleted!")
+
             st.rerun()
 
 # ==========================================
-# UPDATE MONTHLY EMI
+# UPDATE MONTHLY EMI - OWNER ONLY
 # ==========================================
 
-st.divider()
+if owner_only:
 
-with st.expander("⚙️ Update Monthly EMI / Tenure"):
+    st.divider()
 
-    st.write(
-        "Change EMI amount and total installments."
-    )
+    with st.expander("⚙️ Update Monthly EMI / Tenure"):
 
-    with st.form("emi_update_form"):
-
-        new_emi = st.number_input(
-            "New Monthly EMI (₹)",
-            min_value=1,
-            value=int(loan.emi),
-            step=100
+        st.write(
+            "Change EMI amount and total installments."
         )
 
-        new_tenure = st.number_input(
-            "New Total Tenure",
-            min_value=1,
-            max_value=600,
-            value=int(loan.tenure),
-            step=1
-        )
+        with st.form("emi_update_form"):
 
-        effective_month = st.number_input(
-            "Apply new EMI from installment number",
-            min_value=1,
-            max_value=600,
-            value=1,
-            step=1
-        )
+            new_emi = st.number_input(
+                "New Monthly EMI (₹)",
+                min_value=1,
+                value=int(loan.emi),
+                step=100
+            )
 
-        save_settings = st.form_submit_button(
-            "Save EMI Update",
-            type="primary"
-        )
+            new_tenure = st.number_input(
+                "New Total Tenure",
+                min_value=1,
+                max_value=600,
+                value=int(loan.tenure),
+                step=1
+            )
 
-        if save_settings:
+            effective_month = st.number_input(
+                "Apply new EMI from installment number",
+                min_value=1,
+                max_value=600,
+                value=1,
+                step=1
+            )
 
-            with connect() as conn:
+            save_settings = st.form_submit_button(
+                "Save EMI Update",
+                type="primary"
+            )
 
-                # Update loan settings
+            if save_settings:
 
-                conn.execute("""
-                    UPDATE loans
-                    SET emi = ?,
-                        tenure = ?
-                    WHERE id = ?
-                """, (
-                    int(new_emi),
-                    int(new_tenure),
-                    loan_id
-                ))
-
-                # Update future installments only
-                # when they have no payments.
-
-                future = conn.execute("""
-                    SELECT id, month
-                    FROM installments
-                    WHERE loan_id = ?
-                    AND CAST(month AS INTEGER) >= ?
-                """, (
-                    loan_id,
-                    int(effective_month)
-                )).fetchall()
-
-                for inst_id, number in future:
-
-                    paid = conn.execute("""
-                        SELECT COALESCE(SUM(amount), 0)
-                        FROM payments
-                        WHERE installment_id = ?
-                    """, (inst_id,)).fetchone()[0]
-
-                    if paid == 0:
-
-                        conn.execute("""
-                            UPDATE installments
-                            SET due_amount = ?
-                            WHERE id = ?
-                        """, (
-                            int(new_emi),
-                            inst_id
-                        ))
-
-                # Create additional installments
-                # if tenure has increased.
-
-                for number in range(1, int(new_tenure) + 1):
+                with connect() as conn:
 
                     conn.execute("""
-                        INSERT OR IGNORE INTO installments
-                        (loan_id, month, due_amount)
-                        VALUES (?, ?, ?)
+                        UPDATE loans
+                        SET emi = ?,
+                            tenure = ?
+                        WHERE id = ?
                     """, (
-                        loan_id,
-                        str(number),
-                        int(new_emi)
+                        int(new_emi),
+                        int(new_tenure),
+                        loan_id
                     ))
 
-                # Remove installments beyond new tenure
-                # only if they have no payments.
+                    # Update future installments
+                    # only when they have no payments.
 
-                conn.execute("""
-                    DELETE FROM installments
-                    WHERE loan_id = ?
-                    AND CAST(month AS INTEGER) > ?
-                    AND id NOT IN (
-                        SELECT installment_id FROM payments
-                    )
-                """, (
-                    loan_id,
-                    int(new_tenure)
-                ))
+                    future = conn.execute("""
+                        SELECT id, month
+                        FROM installments
+                        WHERE loan_id = ?
+                        AND CAST(month AS INTEGER) >= ?
+                    """, (
+                        loan_id,
+                        int(effective_month)
+                    )).fetchall()
 
-            st.success("EMI settings updated!")
-            st.rerun()
+                    for inst_id, number in future:
+
+                        paid = conn.execute("""
+                            SELECT COALESCE(SUM(amount), 0)
+                            FROM payments
+                            WHERE installment_id = ?
+                        """, (inst_id,)).fetchone()[0]
+
+                        if paid == 0:
+
+                            conn.execute("""
+                                UPDATE installments
+                                SET due_amount = ?
+                                WHERE id = ?
+                            """, (
+                                int(new_emi),
+                                inst_id
+                            ))
+
+                    # Create additional installments.
+
+                    for number in range(1, int(new_tenure) + 1):
+
+                        conn.execute("""
+                            INSERT OR IGNORE INTO installments
+                            (loan_id, month, due_amount)
+                            VALUES (?, ?, ?)
+                        """, (
+                            loan_id,
+                            str(number),
+                            int(new_emi)
+                        ))
+
+                    # Remove unpaid installments
+                    # beyond the new tenure.
+
+                    conn.execute("""
+                        DELETE FROM installments
+                        WHERE loan_id = ?
+                        AND CAST(month AS INTEGER) > ?
+                        AND id NOT IN (
+                            SELECT installment_id FROM payments
+                        )
+                    """, (
+                        loan_id,
+                        int(new_tenure)
+                    ))
+
+                st.success("EMI settings updated!")
+
+                st.rerun()
 
 # ==========================================
 # FOOTER
@@ -697,6 +733,7 @@ with st.expander("⚙️ Update Monthly EMI / Tenure"):
 
 st.divider()
 
-st.caption(
-    "EMI | Loan Payment Tracker"
-)
+if owner_only:
+    st.caption("EMI Tracker | Owner Dashboard")
+else:
+    st.caption("EMI Tracker | View Only")
