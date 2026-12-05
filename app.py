@@ -17,12 +17,13 @@ st.set_page_config(
 EMI = 4500
 TENURE = 30
 TOTAL_LOAN = EMI * TENURE
+DB_NAME = "junaid_emi.db"
 
 # --------------------------------
 # DATABASE CONNECTION
 # --------------------------------
 
-conn = sqlite3.connect("junaid_emi.db")
+conn = sqlite3.connect(DB_NAME)
 
 conn.execute("""
 CREATE TABLE IF NOT EXISTS payments (
@@ -66,7 +67,7 @@ def get_payments():
 df = get_payments()
 
 total_paid = int(df["amount"].sum())
-remaining_amount = TOTAL_LOAN - total_paid
+remaining_amount = max(0, TOTAL_LOAN - total_paid)
 
 # --------------------------------
 # APP TITLE
@@ -91,39 +92,22 @@ st.header("📊 Loan Dashboard")
 
 col1, col2, col3, col4 = st.columns(4)
 
-col1.metric(
-    "Monthly EMI",
-    f"₹{EMI:,}"
-)
-
-col2.metric(
-    "Total Repayment",
-    f"₹{TOTAL_LOAN:,}"
-)
-
-col3.metric(
-    "Total Paid",
-    f"₹{total_paid:,}"
-)
-
-col4.metric(
-    "Outstanding",
-    f"₹{remaining_amount:,}"
-)
+col1.metric("Monthly EMI", f"₹{EMI:,}")
+col2.metric("Total Repayment", f"₹{TOTAL_LOAN:,}")
+col3.metric("Total Paid", f"₹{total_paid:,}")
+col4.metric("Outstanding", f"₹{remaining_amount:,}")
 
 # --------------------------------
 # PAYMENT PROGRESS
 # --------------------------------
 
-progress = total_paid / TOTAL_LOAN
+progress = min(total_paid / TOTAL_LOAN, 1.0)
 
 st.write("### Overall Payment Progress")
 
-st.progress(min(progress, 1.0))
+st.progress(progress)
 
-st.write(
-    f"{progress * 100:.2f}% completed"
-)
+st.write(f"{progress * 100:.2f}% completed")
 
 st.divider()
 
@@ -145,10 +129,8 @@ month_paid = int(
 month_balance = EMI - month_paid
 
 st.write(f"Monthly EMI: ₹{EMI:,}")
-
 st.write(f"Already Paid: ₹{month_paid:,}")
-
-st.write(f"Remaining Balance: ₹{month_balance:,}")
+st.write(f"Remaining Balance: ₹{max(0, month_balance):,}")
 
 if month_balance > 0:
 
@@ -167,9 +149,7 @@ if month_balance > 0:
             value=date.today()
         )
 
-        submit = st.form_submit_button(
-            "Save Payment"
-        )
+        submit = st.form_submit_button("Save Payment")
 
         if submit:
 
@@ -192,10 +172,7 @@ if month_balance > 0:
             st.rerun()
 
 else:
-
-    st.success(
-        "This month's EMI is fully paid!"
-    )
+    st.success("This month's EMI is fully paid!")
 
 st.divider()
 
@@ -215,14 +192,12 @@ for m in range(1, TENURE + 1):
         df[df["month"] == m]["amount"].sum()
     )
 
-    balance = EMI - paid
+    balance = max(0, EMI - paid)
 
     if paid >= EMI:
         status = "Paid"
-
     elif paid > 0:
         status = "Partial"
-
     else:
         status = "Pending"
 
@@ -238,7 +213,7 @@ history = pd.DataFrame(monthly_data)
 
 st.dataframe(
     history,
-    use_container_width=True,
+    width="stretch",
     hide_index=True
 )
 
@@ -263,63 +238,39 @@ if not df.empty:
 
     st.dataframe(
         display_df,
-        use_container_width=True,
+        width="stretch",
         hide_index=True
     )
 
 else:
-
     st.info("No payments recorded yet.")
 
 # --------------------------------
-# MONTHLY SUMMARY
+# FINAL LOAN SUMMARY
 # --------------------------------
 
 st.divider()
 
 st.header("📈 Final Loan Summary")
 
-df = get_payments()
-
 total_paid = int(df["amount"].sum())
+total_balance = max(0, TOTAL_LOAN - total_paid)
 
-total_balance = TOTAL_LOAN - total_paid
-
-completed_months = sum(
-    history["Status"] == "Paid"
-)
-
-partial_months = sum(
-    history["Status"] == "Partial"
-)
-
-pending_months = sum(
-    history["Status"] == "Pending"
-)
+completed_months = sum(history["Status"] == "Paid")
+partial_months = sum(history["Status"] == "Partial")
+pending_months = sum(history["Status"] == "Pending")
 
 c1, c2, c3 = st.columns(3)
 
-c1.metric(
-    "Fully Paid Months",
-    completed_months
-)
-
-c2.metric(
-    "Partially Paid Months",
-    partial_months
-)
-
-c3.metric(
-    "Pending Months",
-    pending_months
-)
+c1.metric("Fully Paid Months", completed_months)
+c2.metric("Partially Paid Months", partial_months)
+c3.metric("Pending Months", pending_months)
 
 st.write("### Remaining Loan Amount")
-
 st.subheader(f"₹{total_balance:,}")
 
 st.caption(
-    "All payment records are stored in the local SQLite database."
+    "Payment records are currently stored in a SQLite database."
 )
 
 conn.close()
