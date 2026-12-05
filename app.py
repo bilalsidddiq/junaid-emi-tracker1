@@ -20,7 +20,7 @@ TOTAL_LOAN = EMI * TENURE
 DB_NAME = "junaid_emi.db"
 
 # --------------------------------
-# DATABASE CONNECTION
+# DATABASE
 # --------------------------------
 
 conn = sqlite3.connect(DB_NAME)
@@ -33,8 +33,15 @@ CREATE TABLE IF NOT EXISTS payments (
     payment_date TEXT NOT NULL
 )
 """)
-
 conn.commit()
+
+
+def get_payments():
+    return pd.read_sql_query(
+        "SELECT * FROM payments ORDER BY id DESC",
+        conn
+    )
+
 
 # --------------------------------
 # FIRST PAYMENT
@@ -50,39 +57,24 @@ if count == 0:
         (month, amount, payment_date)
         VALUES (?, ?, ?)
     """, (1, 3000, str(date.today())))
-
     conn.commit()
 
-# --------------------------------
-# LOAD PAYMENT DATA
-# --------------------------------
-
-def get_payments():
-    return pd.read_sql_query(
-        "SELECT * FROM payments ORDER BY id DESC",
-        conn
-    )
-
-
-df = get_payments()
-
-total_paid = int(df["amount"].sum())
-remaining_amount = max(0, TOTAL_LOAN - total_paid)
 
 # --------------------------------
 # APP TITLE
 # --------------------------------
 
 st.title("💰 Junaid EMI Tracker")
-
 st.subheader("MoneyView Loan Management")
 
-st.caption(
-    "Track monthly EMI payments, partial payments "
-    "and remaining balances."
-)
+st.caption("Manage your EMI payments, balances and transactions.")
 
 st.divider()
+
+df = get_payments()
+
+total_paid = int(df["amount"].sum())
+remaining_amount = max(0, TOTAL_LOAN - total_paid)
 
 # --------------------------------
 # DASHBOARD
@@ -97,16 +89,10 @@ col2.metric("Total Repayment", f"₹{TOTAL_LOAN:,}")
 col3.metric("Total Paid", f"₹{total_paid:,}")
 col4.metric("Outstanding", f"₹{remaining_amount:,}")
 
-# --------------------------------
-# PAYMENT PROGRESS
-# --------------------------------
-
 progress = min(total_paid / TOTAL_LOAN, 1.0)
 
 st.write("### Overall Payment Progress")
-
 st.progress(progress)
-
 st.write(f"{progress * 100:.2f}% completed")
 
 st.divider()
@@ -119,7 +105,8 @@ st.header("➕ Add New Payment")
 
 month = st.selectbox(
     "Select EMI Month",
-    list(range(1, TENURE + 1))
+    list(range(1, TENURE + 1)),
+    key="add_month"
 )
 
 month_paid = int(
@@ -137,7 +124,7 @@ if month_balance > 0:
     with st.form("payment_form"):
 
         amount = st.number_input(
-            "Enter Amount Received (₹)",
+            "Enter Amount (₹)",
             min_value=1,
             max_value=month_balance,
             value=min(500, month_balance),
@@ -152,27 +139,159 @@ if month_balance > 0:
         submit = st.form_submit_button("Save Payment")
 
         if submit:
-
             conn.execute("""
                 INSERT INTO payments
                 (month, amount, payment_date)
                 VALUES (?, ?, ?)
-            """, (
-                month,
-                amount,
-                str(payment_date)
-            ))
+            """, (month, amount, str(payment_date)))
 
             conn.commit()
-
-            st.success(
-                f"₹{amount:,} payment saved successfully!"
-            )
-
+            st.success("Payment saved successfully!")
             st.rerun()
 
 else:
     st.success("This month's EMI is fully paid!")
+
+
+st.divider()
+
+# --------------------------------
+# EDIT PAYMENT
+# --------------------------------
+
+st.header("✏️ Edit Payment")
+
+df = get_payments()
+
+if not df.empty:
+
+    payment_ids = df["id"].astype(int).tolist()
+
+    selected_id = st.selectbox(
+        "Select Payment to Edit",
+        payment_ids,
+        format_func=lambda x: (
+            f"Payment #{x} | "
+            f"Month {int(df[df['id'] == x].iloc[0]['month'])} | "
+            f"₹{int(df[df['id'] == x].iloc[0]['amount']):,}"
+        )
+    )
+
+    selected_payment = df[df["id"] == selected_id].iloc[0]
+
+    with st.form("edit_payment_form"):
+
+        edit_month = st.selectbox(
+            "Change EMI Month",
+            list(range(1, TENURE + 1)),
+            index=int(selected_payment["month"]) - 1
+        )
+
+        edit_amount = st.number_input(
+            "Change Payment Amount (₹)",
+            min_value=1,
+            value=int(selected_payment["amount"]),
+            step=100
+        )
+
+        edit_date = st.date_input(
+            "Change Payment Date",
+            value=date.fromisoformat(
+                selected_payment["payment_date"]
+            )
+        )
+
+        update = st.form_submit_button("Update Payment")
+
+        if update:
+
+            other_paid = int(
+                df[
+                    (df["month"] == edit_month) &
+                    (df["id"] != selected_id)
+                ]["amount"].sum()
+            )
+
+            if other_paid + edit_amount > EMI:
+                st.error(
+                    f"Cannot save. Month {edit_month} "
+                    f"would exceed ₹{EMI:,}."
+                )
+            else:
+                conn.execute("""
+                    UPDATE payments
+                    SET month = ?, amount = ?, payment_date = ?
+                    WHERE id = ?
+                """, (
+                    edit_month,
+                    edit_amount,
+                    str(edit_date),
+                    selected_id
+                ))
+
+                conn.commit()
+                st.success("Payment updated successfully!")
+                st.rerun()
+
+else:
+    st.info("No payments available to edit.")
+
+
+st.divider()
+
+# --------------------------------
+# DELETE PAYMENT
+# --------------------------------
+
+st.header("🗑️ Delete Payment")
+
+df = get_payments()
+
+if not df.empty:
+
+    delete_id = st.selectbox(
+        "Select Payment to Delete",
+        df["id"].astype(int).tolist(),
+        format_func=lambda x: (
+            f"Payment #{x} | "
+            f"Month {int(df[df['id'] == x].iloc[0]['month'])} | "
+            f"₹{int(df[df['id'] == x].iloc[0]['amount']):,}"
+        ),
+        key="delete_payment"
+    )
+
+    delete_record = df[df["id"] == delete_id].iloc[0]
+
+    st.warning(
+        f"You selected ₹{int(delete_record['amount']):,} "
+        f"for Month {int(delete_record['month'])}."
+    )
+
+    with st.form("delete_payment_form"):
+
+        confirm = st.checkbox(
+            "I confirm that I want to delete this payment."
+        )
+
+        delete = st.form_submit_button("Delete Payment")
+
+        if delete:
+
+            if confirm:
+                conn.execute(
+                    "DELETE FROM payments WHERE id = ?",
+                    (delete_id,)
+                )
+                conn.commit()
+
+                st.success("Payment deleted successfully!")
+                st.rerun()
+            else:
+                st.error("Please confirm before deleting.")
+
+else:
+    st.info("No payments available to delete.")
+
 
 st.divider()
 
@@ -188,10 +307,7 @@ monthly_data = []
 
 for m in range(1, TENURE + 1):
 
-    paid = int(
-        df[df["month"] == m]["amount"].sum()
-    )
-
+    paid = int(df[df["month"] == m]["amount"].sum())
     balance = max(0, EMI - paid)
 
     if paid >= EMI:
@@ -216,6 +332,7 @@ st.dataframe(
     width="stretch",
     hide_index=True
 )
+
 
 st.divider()
 
@@ -245,33 +362,32 @@ if not df.empty:
 else:
     st.info("No payments recorded yet.")
 
-# --------------------------------
-# FINAL LOAN SUMMARY
-# --------------------------------
 
 st.divider()
+
+# --------------------------------
+# FINAL SUMMARY
+# --------------------------------
 
 st.header("📈 Final Loan Summary")
 
 total_paid = int(df["amount"].sum())
 total_balance = max(0, TOTAL_LOAN - total_paid)
 
-completed_months = sum(history["Status"] == "Paid")
-partial_months = sum(history["Status"] == "Partial")
-pending_months = sum(history["Status"] == "Pending")
+completed = sum(history["Status"] == "Paid")
+partial = sum(history["Status"] == "Partial")
+pending = sum(history["Status"] == "Pending")
 
 c1, c2, c3 = st.columns(3)
 
-c1.metric("Fully Paid Months", completed_months)
-c2.metric("Partially Paid Months", partial_months)
-c3.metric("Pending Months", pending_months)
+c1.metric("Fully Paid Months", completed)
+c2.metric("Partially Paid Months", partial)
+c3.metric("Pending Months", pending)
 
 st.write("### Remaining Loan Amount")
 st.subheader(f"₹{total_balance:,}")
 
-st.caption(
-    "Payment records are currently stored in a SQLite database."
-)
+st.caption("Junaid EMI Tracker")
 
 conn.close()
 
